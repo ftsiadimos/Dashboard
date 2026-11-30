@@ -1136,6 +1136,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const CHAT_HISTORY_LIMIT = Math.max(2, parseInt(bd.ollamaChatHistoryLimit, 10) || 20);
 
+        async function qtReadJsonResponse(resp) {
+            const body = await resp.text();
+            let data;
+            try {
+                data = JSON.parse(body);
+            } catch (_) {
+                const status = resp.status + (resp.statusText ? ' ' + resp.statusText : '');
+                const detail = body.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+                throw new Error(
+                    'Server returned ' + status + ' instead of JSON' +
+                    (detail ? ': ' + detail : '')
+                );
+            }
+            if (!resp.ok && data && typeof data === 'object' && !data.error) {
+                data.error = 'Server returned HTTP ' + resp.status + (resp.statusText ? ' ' + resp.statusText : '');
+            }
+            return data;
+        }
+
         async function qtChatSend(message) {
             chatHistory.push({role: 'user', content: message});
             // Trim oldest pairs to stay within the limit (always keep an even number so
@@ -1154,7 +1173,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({messages: chatHistory}),
                 });
-                const data = await resp.json();
+                const data = await qtReadJsonResponse(resp);
                 thinkLine.remove();
                 if (!data.ok) {
                     qtWrite('\u26a0\ufe0f  ' + (data.error || 'Ollama error'), 'qt-error');
@@ -1190,7 +1209,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({prompt: question}),
                 });
-                const data = await resp.json();
+                const data = await qtReadJsonResponse(resp);
                 thinkLine.remove();
                 if (!data.ok) {
                     qtWrite('\u26a0\ufe0f  ' + (data.error || 'Ollama error'), 'qt-error');

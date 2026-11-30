@@ -17,4 +17,4 @@ RUN mkdir -p dashboard/data/icons
 
 EXPOSE 6008
 
-CMD ["gunicorn", "--bind", "0.0.0.0:6008", "--workers", "2", "--access-logfile", "-", "app:create_app()"]
+CMD ["gunicorn", "--bind", "0.0.0.0:6008", "--workers", "2", "--timeout", "150", "--access-logfile", "-", "app:create_app()"]

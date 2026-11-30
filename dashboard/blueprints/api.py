@@ -381,6 +381,43 @@ def custom_run():
 
 # ── Ollama AI proxy ───────────────────────────────────────────────────────────
 
+def _ollama_error_detail(resp):
+    try:
+        data = resp.json()
+    except (TypeError, ValueError):
+        data = None
+
+    if isinstance(data, dict) and data.get("error"):
+        return str(data["error"])[:300]
+
+    text = (resp.text or "").strip()
+    if text:
+        if text.lower().startswith(("<!doctype html", "<html")):
+            return (
+                f"Ollama returned an HTML error page (HTTP {resp.status_code}); "
+                "check the configured server URL or its reverse proxy logs"
+            )
+        return text[:300]
+    return f"HTTP {resp.status_code}"
+
+
+def _ollama_json(resp):
+    try:
+        data = resp.json()
+    except (TypeError, ValueError):
+        return None, _ollama_error_detail(resp)
+    if not isinstance(data, dict):
+        return None, "Ollama returned an unexpected non-object JSON response"
+    return data, None
+
+
+def _ollama_chat_content(data):
+    message = data.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+        return None, "Ollama chat response did not contain a text message"
+    return message["content"], None
+
+
 @main.route("/api/ollama/models", methods=["GET"])
 def ollama_models():
     from dashboard.utils import get_settings
@@ -389,8 +426,14 @@ def ollama_models():
     try:
         resp = http_requests.get(f"{base_url}/api/tags", timeout=5)
         resp.raise_for_status()
-        data = resp.json()
-        models = [m["name"] for m in data.get("models", [])]
+        data, error = _ollama_json(resp)
+        if error:
+            return jsonify({"ok": False, "models": [], "error": error})
+        raw_models = data.get("models")
+        if not isinstance(raw_models, list):
+            return jsonify({"ok": False, "models": [], "error": "Ollama model response did not contain a models array"})
+        models = [item["name"] for item in raw_models
+                  if isinstance(item, dict) and isinstance(item.get("name"), str)]
         return jsonify({"ok": True, "models": models})
     except http_requests.RequestException as exc:
         return jsonify({"ok": False, "models": [],
@@ -422,13 +465,14 @@ def ollama_ask():
             timeout=120,
         )
         if not resp.ok:
-            try:
-                err_detail = resp.json().get("error") or resp.text[:300]
-            except Exception:
-                err_detail = resp.text[:300] if resp.text else f"HTTP {resp.status_code}"
-            return jsonify({"ok": False, "error": f"Ollama error ({resp.status_code}): {err_detail}"})
-        data = resp.json()
-        return jsonify({"ok": True, "response": data.get("response", "")})
+            return jsonify({"ok": False, "error": f"Ollama error ({resp.status_code}): {_ollama_error_detail(resp)}"})
+        data, error = _ollama_json(resp)
+        if error:
+            return jsonify({"ok": False, "error": f"Invalid Ollama response: {error}"})
+        content = data.get("response")
+        if not isinstance(content, str):
+            return jsonify({"ok": False, "error": "Invalid Ollama response: generation did not contain response text"})
+        return jsonify({"ok": True, "response": content})
     except http_requests.exceptions.Timeout:
         return jsonify({"ok": False, "error": "Request timed out — the model took too long to respond. Try a shorter message or a faster model."})
     except http_requests.RequestException as exc:
@@ -479,18 +523,26 @@ def ollama_chat():
                 resp = _do_chat(last_user)
 
             if resp.ok:
-                data = resp.json()
-                content = (data.get("message") or {}).get("content", "")
+                data, error = _ollama_json(resp)
+                if error:
+                    return jsonify({"ok": False, "error": f"Invalid Ollama response: {error}", "trimmed": True})
+                content, error = _ollama_chat_content(data)
+                if error:
+                    return jsonify({"ok": False, "error": f"Invalid Ollama response: {error}", "trimmed": True})
                 return jsonify({"ok": True, "response": content, "trimmed": True})
 
         if not resp.ok:
-            try:
-                err_detail = resp.json().get("error") or resp.text[:300]
-            except Exception:
-                err_detail = resp.text[:300] if resp.text else f"HTTP {resp.status_code}"
-            return jsonify({"ok": False, "error": f"Ollama error ({resp.status_code}): {err_detail}", "context_overflow": resp.status_code == 500})
-        data = resp.json()
-        content = (data.get("message") or {}).get("content", "")
+            return jsonify({
+                "ok": False,
+                "error": f"Ollama error ({resp.status_code}): {_ollama_error_detail(resp)}",
+                "context_overflow": resp.status_code == 500,
+            })
+        data, error = _ollama_json(resp)
+        if error:
+            return jsonify({"ok": False, "error": f"Invalid Ollama response: {error}"})
+        content, error = _ollama_chat_content(data)
+        if error:
+            return jsonify({"ok": False, "error": f"Invalid Ollama response: {error}"})
         return jsonify({"ok": True, "response": content})
     except http_requests.exceptions.Timeout:
         return jsonify({"ok": False, "error": "Request timed out — the model took too long to respond. Try a shorter message or a faster model."})
